@@ -3,6 +3,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 
 /// Set by the build: --dart-define=BUILD_NUMBER=<GitHub run number>
@@ -46,13 +47,16 @@ bool canUpdateInPlace() {
   }
 }
 
-/// Downloads the update, then hands over to a small PowerShell script that waits for this app
-/// to close, copies the new files over the old ones and starts the app again.
+/// Downloads the update and swaps the files itself: Windows lets a running program's files be
+/// renamed, so each old file becomes "<name>.old", the new one is written in its place, and the
+/// new version is started. No scripts (antivirus tends to block hidden PowerShell). If anything
+/// fails, the old files are put back.
 Future<void> downloadAndInstall(UpdateInfo u, void Function(double progress) onProgress) async {
-  final tmp = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}PrinterDisplayUpdate');
+  final sep = Platform.pathSeparator;
+  final tmp = Directory('${Directory.systemTemp.path}${sep}PrinterDisplayUpdate');
   if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   tmp.createSync(recursive: true);
-  final zip = File('${tmp.path}${Platform.pathSeparator}update.zip');
+  final zip = File('${tmp.path}${sep}update.zip');
   final client = http.Client();
   try {
     final res = await client.send(http.Request('GET', Uri.parse(u.url))..headers['User-Agent'] = 'PrinterDisplay');
@@ -69,55 +73,66 @@ Future<void> downloadAndInstall(UpdateInfo u, void Function(double progress) onP
   } finally {
     client.close();
   }
+
+  final archive = ZipDecoder().decodeBytes(await zip.readAsBytes());
+  if (!archive.files.any((f) => f.name.toLowerCase().endsWith('printer_display.exe'))) {
+    throw const FileSystemException('The download is not a Printer Display build');
+  }
   final dest = installDir.path;
-  final exe = Platform.resolvedExecutable;
-  final log = '${tmp.path}${Platform.pathSeparator}update.log';
-  final script = File('${tmp.path}${Platform.pathSeparator}update.ps1');
-  // Unzips first, waits for this app to close, copies with retries (Windows can hold files a
-  // few seconds after exit), and ALWAYS starts the app again, even if the copy failed.
-  script.writeAsStringSync("""
-Start-Transcript -Path '$log' -Force | Out-Null
-\$ok = \$false
-try {
-  \$x = Join-Path '${tmp.path}' 'files'
-  Expand-Archive -LiteralPath '${zip.path}' -DestinationPath \$x -Force -ErrorAction Stop
-  \$src = Split-Path -Parent (Get-ChildItem -Path \$x -Recurse -Filter 'printer_display.exe' | Select-Object -First 1).FullName
-  Write-Output "Unzipped to \$src"
-  Wait-Process -Id $pid -Timeout 60 -ErrorAction SilentlyContinue
-  Get-Process printer_display -ErrorAction SilentlyContinue | Where-Object { \$_.Path -eq '$exe' } | Stop-Process -Force -ErrorAction SilentlyContinue
-  robocopy "\$src" '$dest' /E /R:30 /W:1 /NP /NFL /NDL | Write-Output
-  \$code = \$LASTEXITCODE
-  \$ok = \$code -lt 8
-  if (-not \$ok) { Write-Output "UPDATE FAILED: robocopy code \$code (files locked or no permission)" }
-} catch {
-  Write-Output "UPDATE FAILED: \$(\$_.Exception.Message)"
-} finally {
-  if (\$ok) { Write-Output 'UPDATE OK' } else { Write-Output 'UPDATE FAILED' }
-  Stop-Transcript | Out-Null
-  Start-Process -FilePath '$exe' -WorkingDirectory '$dest'
-}
-""");
-  final ps = '${Platform.environment['SystemRoot'] ?? r'C:\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-  await Process.start(
-      ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path],
-      mode: ProcessStartMode.detached);
-  await Future.delayed(const Duration(milliseconds: 800)); // let the script start before closing
+  final moved = <File, File>{}; // new path -> where the old file went
+  final written = <File>[];
+  try {
+    for (final f in archive.files) {
+      if (!f.isFile) continue;
+      final target = File('$dest$sep${f.name.replaceAll('/', sep).replaceAll('\\', sep)}');
+      target.parent.createSync(recursive: true);
+      if (target.existsSync()) {
+        var old = File('${target.path}.old');
+        if (old.existsSync()) {
+          try {
+            old.deleteSync();
+          } catch (_) {
+            old = File('${target.path}.${DateTime.now().millisecondsSinceEpoch}.old');
+          }
+        }
+        target.renameSync(old.path);
+        moved[target] = old;
+      }
+      target.writeAsBytesSync(f.content as List<int>, flush: true);
+      written.add(target);
+    }
+  } catch (e) {
+    // put everything back the way it was
+    for (final w in written) {
+      try {
+        w.deleteSync();
+      } catch (_) {}
+    }
+    moved.forEach((target, old) {
+      try {
+        old.renameSync(target.path);
+      } catch (_) {}
+    });
+    rethrow;
+  }
+  await Process.start(Platform.resolvedExecutable, ['--after-update'],
+      workingDirectory: dest, mode: ProcessStartMode.detached);
   exit(0);
 }
 
-/// After a restart: what the last update attempt reported, or null if there was none.
-String? lastUpdateResult() {
+/// At start-up: removes the old files left from the last update (they're free once the old
+/// version has closed). Returns true if this start is right after an update.
+Future<bool> finishUpdate(List<String> args) async {
+  final after = args.contains('--after-update');
+  if (after) await Future.delayed(const Duration(seconds: 2)); // let the old version close
   try {
-    final f = File('${Directory.systemTemp.path}${Platform.pathSeparator}PrinterDisplayUpdate${Platform.pathSeparator}update.log');
-    if (!f.existsSync()) return null;
-    final t = f.readAsStringSync();
-    final seen = File('${f.path}.seen');
-    if (seen.existsSync() && seen.readAsStringSync() == '${f.lastModifiedSync()}') return null;
-    seen.writeAsStringSync('${f.lastModifiedSync()}');
-    if (t.contains('UPDATE OK')) return null;
-    final err = RegExp(r'(UPDATE FAILED: .*|Try \d+ : .*)').allMatches(t).map((m) => m.group(0)).lastOrNull;
-    return "The last update didn't install (${err ?? 'unknown error'}). Log: ${f.path}";
-  } catch (_) {
-    return null;
-  }
+    for (final e in installDir.listSync(recursive: true)) {
+      if (e is File && e.path.endsWith('.old')) {
+        try {
+          e.deleteSync();
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  return after;
 }

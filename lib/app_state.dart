@@ -30,6 +30,7 @@ class AppState extends ChangeNotifier {
   UpdateInfo? update;
   String updateStatus = '';
   double? updateProgress;
+  bool justUpdated = false;
   late final Discovery _discovery = Discovery(_onFound);
   Timer? _tick, _notifyTick, _updateTick;
 
@@ -48,9 +49,8 @@ class AppState extends ChangeNotifier {
       notifier.check(settings, printers, layers, queue);
     });
     await checkUpdate();
-    final last = lastUpdateResult();
-    if (last != null) {
-      updateStatus = last;
+    if (justUpdated && update == null) {
+      updateStatus = 'Updated to build $buildNumber';
       notifyListeners();
     }
     _updateTick = Timer.periodic(const Duration(hours: 6), (_) => checkUpdate());

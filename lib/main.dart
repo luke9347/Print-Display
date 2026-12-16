@@ -23,10 +23,11 @@ Color stateColor(String s) => switch (s) {
       _ => cOffline,
     };
 
-void main() {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  final state = AppState();
+  final updated = await finishUpdate(args);
+  final state = AppState()..justUpdated = updated;
   state.start();
   runApp(PrinterDisplayApp(state));
 }
