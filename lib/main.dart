@@ -5,8 +5,6 @@ import 'package:media_kit/media_kit.dart';
 import 'app_state.dart';
 import 'notify.dart';
 import 'printer.dart';
-import 'printing.dart';
-import 'queue.dart';
 import 'schedule.dart';
 import 'storage.dart';
 import 'updater.dart';
@@ -721,7 +719,7 @@ class _PlanDialogState extends State<PlanDialog> {
       text: widget.item == null
           ? ''
           : '${(widget.item!.hours * 60).round() ~/ 60}:${((widget.item!.hours * 60).round() % 60).toString().padLeft(2, '0')}');
-  late String override = widget.item?.override ?? '';
+  late String chosenStatus = widget.item?.override ?? '';
   String error = '';
 
   double? _hours(String t) {
@@ -749,7 +747,7 @@ class _PlanDialogState extends State<PlanDialog> {
           TextField(controller: contents, decoration: const InputDecoration(labelText: 'What’s on it')),
           TextField(controller: time, decoration: const InputDecoration(labelText: 'Print time (h:mm)', hintText: '5:04')),
           DropdownButtonFormField<String>(
-            initialValue: override,
+            initialValue: chosenStatus,
             decoration: const InputDecoration(labelText: 'Status'),
             items: const [
               DropdownMenuItem(value: '', child: Text('Follow the printer')),
@@ -758,7 +756,7 @@ class _PlanDialogState extends State<PlanDialog> {
               DropdownMenuItem(value: 'done', child: Text('Done (set by you)')),
               DropdownMenuItem(value: 'failed', child: Text('Failed (set by you)')),
             ],
-            onChanged: (v) => setState(() => override = v ?? ''),
+            onChanged: (v) => setState(() => chosenStatus = v ?? ''),
           ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error, style: const TextStyle(color: cFailed))),
         ]),
@@ -773,7 +771,7 @@ class _PlanDialogState extends State<PlanDialog> {
               setState(() => error = 'Fill in the printer, file, plate number and a print time like 5:04.');
               return;
             }
-            Navigator.pop(context, PlanItem(printer, file.text.trim(), pl, contents.text.trim(), h, override));
+            Navigator.pop(context, PlanItem(printer, file.text.trim(), pl, contents.text.trim(), h, chosenStatus));
           },
           child: const Text('Save'),
         ),
