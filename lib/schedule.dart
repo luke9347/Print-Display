@@ -27,6 +27,24 @@ class ScheduleStore {
   final List<PlanItem> items = [];
   double swapMinutes = 15;
   String source = '';
+  DateTime? _stamp; // when schedule.json was last read or written by this app
+
+  DateTime? _fileTime() {
+    try {
+      final f = Paths.file('schedule.json');
+      return f.existsSync() ? f.lastModifiedSync() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reloads if schedule.json was changed outside the app. Returns true if it reloaded.
+  bool reloadIfChanged(QueueFile excel) {
+    final t = _fileTime();
+    if (t == null || _stamp == null || t == _stamp) return false;
+    load(excel);
+    return true;
+  }
 
   void load(QueueFile excel) {
     final f = Paths.file('schedule.json');
@@ -38,6 +56,7 @@ class ScheduleStore {
           ..addAll([for (final x in d['items'] as List) PlanItem.fromJson(x as Map)]);
         swapMinutes = (d['swap_minutes'] as num?)?.toDouble() ?? 15;
         source = '${d['source'] ?? ''}';
+        _stamp = _fileTime();
         return;
       }
     } catch (_) {}
@@ -66,5 +85,6 @@ class ScheduleStore {
         'items': [for (final i in items) i.toJson()],
       }));
     tmp.renameSync(Paths.file('schedule.json').path);
+    _stamp = _fileTime();
   }
 }

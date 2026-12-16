@@ -142,6 +142,7 @@ class AppState extends ChangeNotifier {
   List<Found> get notAdded => found.values.where((f) => !printers.any((p) => p.serial == f.serial)).toList();
 
   void _refreshQueue() {
+    schedule.reloadIfChanged(queueFile); // picks up edits made to schedule.json outside the app
     try {
       queue = queueStatus(schedule, history, layers, printers, stuckMinutes: settings.stuckMinutes);
     } catch (e) {
