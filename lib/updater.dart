@@ -71,18 +71,53 @@ Future<void> downloadAndInstall(UpdateInfo u, void Function(double progress) onP
   }
   final dest = installDir.path;
   final exe = Platform.resolvedExecutable;
+  final log = '${tmp.path}${Platform.pathSeparator}update.log';
   final script = File('${tmp.path}${Platform.pathSeparator}update.ps1');
-  script.writeAsStringSync('''
-\$ErrorActionPreference = "Stop"
-Wait-Process -Id $pid -Timeout 60 -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
-\$x = Join-Path "${tmp.path}" "files"
-Expand-Archive -LiteralPath "${zip.path}" -DestinationPath \$x -Force
-Copy-Item -Path (Join-Path \$x "*") -Destination "$dest" -Recurse -Force
-Start-Process -FilePath "$exe"
-''');
-  await Process.start('powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path],
+  // Unzips first, waits for this app to close, copies with retries (Windows can hold files a
+  // few seconds after exit), and ALWAYS starts the app again, even if the copy failed.
+  script.writeAsStringSync("""
+Start-Transcript -Path '$log' -Force | Out-Null
+\$ok = \$false
+try {
+  \$x = Join-Path '${tmp.path}' 'files'
+  Expand-Archive -LiteralPath '${zip.path}' -DestinationPath \$x -Force -ErrorAction Stop
+  \$src = Split-Path -Parent (Get-ChildItem -Path \$x -Recurse -Filter 'printer_display.exe' | Select-Object -First 1).FullName
+  Write-Output "Unzipped to \$src"
+  Wait-Process -Id $pid -Timeout 60 -ErrorAction SilentlyContinue
+  Get-Process printer_display -ErrorAction SilentlyContinue | Where-Object { \$_.Path -eq '$exe' } | Stop-Process -Force -ErrorAction SilentlyContinue
+  robocopy "\$src" '$dest' /E /R:30 /W:1 /NP /NFL /NDL | Write-Output
+  \$code = \$LASTEXITCODE
+  \$ok = \$code -lt 8
+  if (-not \$ok) { Write-Output "UPDATE FAILED: robocopy code \$code (files locked or no permission)" }
+} catch {
+  Write-Output "UPDATE FAILED: \$(\$_.Exception.Message)"
+} finally {
+  if (\$ok) { Write-Output 'UPDATE OK' } else { Write-Output 'UPDATE FAILED' }
+  Stop-Transcript | Out-Null
+  Start-Process -FilePath '$exe' -WorkingDirectory '$dest'
+}
+""");
+  final ps = '${Platform.environment['SystemRoot'] ?? r'C:\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  await Process.start(
+      ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path],
       mode: ProcessStartMode.detached);
+  await Future.delayed(const Duration(milliseconds: 800)); // let the script start before closing
   exit(0);
+}
+
+/// After a restart: what the last update attempt reported, or null if there was none.
+String? lastUpdateResult() {
+  try {
+    final f = File('${Directory.systemTemp.path}${Platform.pathSeparator}PrinterDisplayUpdate${Platform.pathSeparator}update.log');
+    if (!f.existsSync()) return null;
+    final t = f.readAsStringSync();
+    final seen = File('${f.path}.seen');
+    if (seen.existsSync() && seen.readAsStringSync() == '${f.lastModifiedSync()}') return null;
+    seen.writeAsStringSync('${f.lastModifiedSync()}');
+    if (t.contains('UPDATE OK')) return null;
+    final err = RegExp(r'(UPDATE FAILED: .*|Try \d+ : .*)').allMatches(t).map((m) => m.group(0)).lastOrNull;
+    return "The last update didn't install (${err ?? 'unknown error'}). Log: ${f.path}";
+  } catch (_) {
+    return null;
+  }
 }

@@ -46,7 +46,12 @@ class AppState extends ChangeNotifier {
     _notifyTick = Timer.periodic(const Duration(seconds: 20), (_) {
       notifier.check(settings, printers, layers, queue);
     });
-    checkUpdate();
+    await checkUpdate();
+    final last = lastUpdateResult();
+    if (last != null) {
+      updateStatus = last;
+      notifyListeners();
+    }
     _updateTick = Timer.periodic(const Duration(hours: 6), (_) => checkUpdate());
   }
 
