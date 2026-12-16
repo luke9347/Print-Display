@@ -61,6 +61,9 @@ class Settings {
   int stuckMinutes = 45;
   bool camerasFit = true; // all cameras fit the window (no scrolling)
   bool cameraSplit = false; // single-printer view: camera + status side by side
+  double cameraBuffer = 2; // seconds of video buffered for X1/H2/X2 cameras
+  bool cameraPrinterClock = false; // time frames by the printer's clock instead of arrival
+  bool cameraSmooth = true; // even frame pacing
 
   static Settings load() {
     final s = Settings();
@@ -74,6 +77,9 @@ class Settings {
         s.stuckMinutes = (d['stuck_minutes'] ?? 45) as int;
         s.camerasFit = d['cameras_fit'] ?? true;
         s.cameraSplit = d['camera_split'] ?? false;
+        s.cameraBuffer = ((d['camera_buffer'] ?? 2) as num).toDouble();
+        s.cameraPrinterClock = d['camera_printer_clock'] ?? false;
+        s.cameraSmooth = d['camera_smooth'] ?? true;
         return s;
       }
       // first run: take the topic from the old display, but leave alerts off so they don't
@@ -98,6 +104,9 @@ class Settings {
       'stuck_minutes': stuckMinutes,
       'cameras_fit': camerasFit,
       'camera_split': cameraSplit,
+      'camera_buffer': cameraBuffer,
+      'camera_printer_clock': cameraPrinterClock,
+      'camera_smooth': cameraSmooth,
     }));
   }
 }

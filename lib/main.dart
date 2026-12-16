@@ -992,6 +992,51 @@ class _SettingsPageState extends State<SettingsPage> {
         Flexible(child: Text(testResult, style: const TextStyle(color: dim))),
       ]),
       const SizedBox(height: 28),
+      const Text('CAMERAS (X1, H2C, X2D)', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      const Text('A bigger buffer rides out Wi-Fi hiccups; the picture runs that many seconds behind live. '
+          'Changes reconnect the cameras.', style: TextStyle(color: dim)),
+      const SizedBox(height: 8),
+      Row(children: [
+        const Text('Buffer'),
+        const SizedBox(width: 12),
+        SegmentedButton<double>(
+          segments: const [
+            ButtonSegment(value: 0.5, label: Text('0.5 s')),
+            ButtonSegment(value: 1, label: Text('1 s')),
+            ButtonSegment(value: 2, label: Text('2 s')),
+            ButtonSegment(value: 3, label: Text('3 s')),
+            ButtonSegment(value: 5, label: Text('5 s')),
+          ],
+          selected: {st.cameraBuffer},
+          onSelectionChanged: (v) => setState(() {
+            st.cameraBuffer = v.first;
+            widget.s.saveSettings();
+            widget.s.applyCameraSettings();
+          }),
+        ),
+      ]),
+      SwitchListTile(
+        title: const Text('Even frame pacing'),
+        subtitle: const Text('Shows frames at a steady rhythm in step with your screen'),
+        value: st.cameraSmooth,
+        onChanged: (v) => setState(() {
+          st.cameraSmooth = v;
+          widget.s.saveSettings();
+          widget.s.applyCameraSettings();
+        }),
+      ),
+      SwitchListTile(
+        title: const Text("Use the printer's frame timing"),
+        subtitle: const Text('Off: frames are timed as they arrive. On: timed by the printer. Try both and keep the smoother one.'),
+        value: st.cameraPrinterClock,
+        onChanged: (v) => setState(() {
+          st.cameraPrinterClock = v;
+          widget.s.saveSettings();
+          widget.s.applyCameraSettings();
+        }),
+      ),
+      const SizedBox(height: 28),
       const Text('UPDATES', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
       const SizedBox(height: 6),
       Text(widget.s.updateStatus.isEmpty ? 'Checks GitHub for a new version at start-up and every 6 hours.' : widget.s.updateStatus,

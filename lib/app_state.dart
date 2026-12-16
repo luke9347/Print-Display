@@ -34,6 +34,7 @@ class AppState extends ChangeNotifier {
   Timer? _tick, _notifyTick, _updateTick;
 
   Future<void> start() async {
+    applyCameraSettings(reconnect: false);
     layers.load();
     schedule.load(queueFile);
     for (final s in loadPrinters()) {
@@ -191,6 +192,18 @@ class AppState extends ChangeNotifier {
   /// Which cameras are on screen right now (the rest pause after a few seconds).
   void setVisibleCameras(Set<String> serials) {
     cameras.forEach((serial, cam) => cam.setActive(serials.contains(serial)));
+  }
+
+  /// Pushes the camera settings to the X1/H2/X2 cameras and reconnects them.
+  void applyCameraSettings({bool reconnect = true}) {
+    RtspCamera.bufferSecs = settings.cameraBuffer;
+    RtspCamera.printerClock = settings.cameraPrinterClock;
+    RtspCamera.smoothMotion = settings.cameraSmooth;
+    if (reconnect) {
+      for (final c in cameras.values) {
+        if (c is RtspCamera) c.refresh();
+      }
+    }
   }
 
   void saveSettings() {

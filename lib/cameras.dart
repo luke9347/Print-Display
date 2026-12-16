@@ -169,6 +169,12 @@ class P1Camera extends Camera {
 /// X1, H2 and X2 series: RTSPS video on port 322, played with libmpv (media_kit).
 class RtspCamera extends Camera {
   RtspCamera(this.p);
+
+  /// Set from Settings (see AppState.applyCameraSettings).
+  static double bufferSecs = 2;
+  static bool printerClock = false;
+  static bool smoothMotion = true;
+
   final Printer p;
   late final Player player = Player(configuration: const PlayerConfiguration(muted: true, bufferSize: 8 * 1024 * 1024));
   late final VideoController controller = VideoController(player);
@@ -202,16 +208,24 @@ class RtspCamera extends Camera {
     _opened = false;
     final np = player.platform;
     if (np is NativePlayer) {
-      // Bambu printers use self-signed certificates. Their video timestamps are uneven, so time
-      // frames by arrival and keep a one-second buffer to even out the gaps (smooth, ~1 s behind).
+      // Bambu printers use self-signed certificates. A buffer evens out gaps in the stream (the
+      // picture runs that far behind live). Frames are timed by arrival or by the printer's own
+      // clock (Settings). If the buffer ever runs dry, refill it fully before playing again, so a
+      // Wi-Fi hiccup gives one short pause instead of repeated stutters.
+      final b = bufferSecs.toStringAsFixed(1);
       await np.setProperty('tls-verify', 'no');
       await np.setProperty('rtsp-transport', 'tcp');
-      await np.setProperty('demuxer-lavf-o', 'use_wallclock_as_timestamps=1');
+      await np.setProperty('demuxer-lavf-o', printerClock ? 'fflags=+genpts' : 'use_wallclock_as_timestamps=1');
       await np.setProperty('cache', 'yes');
-      await np.setProperty('cache-secs', '1');
-      await np.setProperty('demuxer-readahead-secs', '1');
+      await np.setProperty('cache-secs', b);
+      await np.setProperty('demuxer-readahead-secs', b);
+      await np.setProperty('cache-pause-wait', b);
       await np.setProperty('hwdec', 'auto-safe');
       await np.setProperty('framedrop', 'vo');
+      // even frame pacing: show each frame on the screen refresh closest to when it's due
+      await np.setProperty('video-sync', smoothMotion ? 'display-resample' : 'audio');
+      await np.setProperty('interpolation', smoothMotion ? 'yes' : 'no');
+      await np.setProperty('tscale', 'oversample');
       await np.setProperty('network-timeout', '10');
     }
     _lastMove = DateTime.now();
