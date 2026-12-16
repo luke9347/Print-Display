@@ -1,0 +1,55 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create the Windows project files
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --project-name printer_display --org com.brian .
+          if (Test-Path test) { Remove-Item -Recurse -Force test }
+          (Get-Content windows/runner/main.cpp) -replace 'L"printer_display"', 'L"Printer Display"' | Set-Content windows/runner/main.cpp
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Check the code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
+
+      - name: Build
+        run: flutter build windows --release
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath PrinterDisplay-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrinterDisplay-Windows
+          path: PrinterDisplay-Windows.zip
+
+      - name: Publish as the "latest" release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>$null
+          $LASTEXITCODE = 0
+          gh release create latest PrinterDisplay-Windows.zip --title "Printer Display (latest build)" --notes "Built from $env:GITHUB_SHA. Unzip and run printer_display.exe."
