@@ -183,6 +183,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Which cameras are on screen right now (the rest pause after a few seconds).
+  void setVisibleCameras(Set<String> serials) {
+    cameras.forEach((serial, cam) => cam.setActive(serials.contains(serial)));
+  }
+
   void saveSettings() {
     settings.save();
     notifyListeners();

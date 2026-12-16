@@ -17,6 +17,26 @@ abstract class Camera {
   void dispose();
   Widget view();
 
+  /// Only cameras on screen stream; one that's off screen stops after a short grace period,
+  /// so the ones you're watching get the computer's full attention.
+  bool _active = true;
+  Timer? _idle;
+  void setActive(bool v) {
+    if (v == _active) return;
+    _active = v;
+    _idle?.cancel();
+    if (v) {
+      resume();
+    } else {
+      _idle = Timer(const Duration(seconds: 15), () {
+        if (!_active) pause();
+      });
+    }
+  }
+
+  void pause();
+  void resume();
+
   static Camera forPrinter(Printer p) => p.jpegCamera ? P1Camera(p) : RtspCamera(p);
 }
 
@@ -37,7 +57,7 @@ class P1Camera extends Camera {
     _stopped = false;
     _run();
     _watch ??= Timer.periodic(const Duration(seconds: 5), (_) {
-      if (_sock != null && DateTime.now().difference(_lastFrame).inSeconds > 20) refresh();
+      if (!_stopped && _sock != null && DateTime.now().difference(_lastFrame).inSeconds > 20) refresh();
     });
   }
 
@@ -100,20 +120,42 @@ class P1Camera extends Camera {
   }
 
   @override
+  void pause() {
+    _stopped = true;
+    _generation++;
+    _sock?.destroy();
+    _sock = null;
+  }
+
+  @override
+  void resume() {
+    if (!_stopped) return;
+    _stopped = false;
+    _run();
+  }
+
+  @override
   void dispose() {
     _stopped = true;
     _generation++;
     _watch?.cancel();
+    _idle?.cancel();
     _sock?.destroy();
   }
 
+  // The P1/A1 camera sends about one picture a second: fade between them instead of jumping.
   @override
   Widget view() => Stack(fit: StackFit.expand, children: [
         ValueListenableBuilder<Uint8List?>(
           valueListenable: frame,
           builder: (_, f, __) => f == null
               ? const SizedBox()
-              : Image.memory(f, gaplessPlayback: true, fit: BoxFit.contain),
+              : AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 700),
+                  layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, if (cur != null) cur]),
+                  child: Image.memory(f,
+                      key: ValueKey(identityHashCode(f)), gaplessPlayback: true, fit: BoxFit.contain),
+                ),
         ),
         ValueListenableBuilder<String>(
           valueListenable: status,
@@ -152,7 +194,7 @@ class RtspCamera extends Camera {
     _open();
     // the printer can stop sending without closing the connection: reopen after 20 s still
     _watch = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (_opened && DateTime.now().difference(_lastMove).inSeconds > 20) refresh();
+      if (_opened && _active && DateTime.now().difference(_lastMove).inSeconds > 20) refresh();
     });
   }
 
@@ -160,12 +202,16 @@ class RtspCamera extends Camera {
     _opened = false;
     final np = player.platform;
     if (np is NativePlayer) {
-      // Bambu printers use self-signed certificates; TCP for steady video; small buffers for low lag
+      // Bambu printers use self-signed certificates. Their video timestamps are uneven, so time
+      // frames by arrival and keep a one-second buffer to even out the gaps (smooth, ~1 s behind).
       await np.setProperty('tls-verify', 'no');
       await np.setProperty('rtsp-transport', 'tcp');
-      await np.setProperty('cache', 'no');
-      await np.setProperty('demuxer-lavf-o', 'fflags=+genpts');
-      await np.setProperty('untimed', 'yes');
+      await np.setProperty('demuxer-lavf-o', 'use_wallclock_as_timestamps=1');
+      await np.setProperty('cache', 'yes');
+      await np.setProperty('cache-secs', '1');
+      await np.setProperty('demuxer-readahead-secs', '1');
+      await np.setProperty('hwdec', 'auto-safe');
+      await np.setProperty('framedrop', 'vo');
       await np.setProperty('network-timeout', '10');
     }
     _lastMove = DateTime.now();
@@ -180,7 +226,20 @@ class RtspCamera extends Camera {
   }
 
   @override
+  void pause() {
+    _opened = false;
+    player.stop();
+  }
+
+  @override
+  void resume() {
+    status.value = 'Connecting to the camera';
+    _open();
+  }
+
+  @override
   void dispose() {
+    _idle?.cancel();
     _watch?.cancel();
     for (final s in _subs) {
       s.cancel();

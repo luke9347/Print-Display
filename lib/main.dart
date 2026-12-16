@@ -69,7 +69,7 @@ class _HomeState extends State<Home> {
               (s.queue.count['paused'] ?? 0) + (s.queue.count['interrupted'] ?? 0);
           final nowBad = s.now.where((r) => const {'failed', 'paused', 'stuck', 'offline_mid'}.contains(r.status)).length;
           final pages = [
-            CamerasPage(s),
+            CamerasPage(s, onScreen: tab == 0),
             StatusPage(s),
             PrintingPage(s),
             SchedulePage(s),
@@ -142,8 +142,9 @@ class _UpdateBanner extends StatelessWidget {
 // ------------------------------------------------------------------ cameras
 
 class CamerasPage extends StatefulWidget {
-  const CamerasPage(this.s, {super.key});
+  const CamerasPage(this.s, {super.key, this.onScreen = true});
   final AppState s;
+  final bool onScreen;
   @override
   State<CamerasPage> createState() => _CamerasPageState();
 }
@@ -161,6 +162,8 @@ class _CamerasPageState extends State<CamerasPage> {
     final s = widget.s;
     if (s.printers.isEmpty) return const _Empty('No printers yet. Add them in the Printers tab.');
     final sel = s.printers.where((p) => p.serial == selected).firstOrNull;
+    final visible = !widget.onScreen ? <String>{} : (sel == null ? {for (final p in s.printers) p.serial} : {sel.serial});
+    WidgetsBinding.instance.addPostFrameCallback((_) => s.setVisibleCameras(visible));
     return Column(children: [
       // printer list: All + one tab per printer
       Padding(
