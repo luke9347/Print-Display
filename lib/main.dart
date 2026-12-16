@@ -259,18 +259,7 @@ class _CamerasPageState extends State<CamerasPage> {
         padding: const EdgeInsets.all(10),
         child: LayoutBuilder(builder: (context, box) {
           final split = s.settings.cameraSplit;
-          final cam = Stack(fit: StackFit.expand, children: [
-            _CameraTile(s, p),
-            Positioned(
-              top: 8,
-              left: 8,
-              child: FilledButton.tonalIcon(
-                onPressed: () => _toggleSplit(s),
-                icon: Icon(split ? Icons.close_fullscreen : Icons.analytics_outlined),
-                label: Text(split ? 'Hide status' : 'Show status'),
-              ),
-            ),
-          ]);
+          final cam = _CameraTile(s, p);
           if (!split) return cam;
           final wide = box.maxWidth > box.maxHeight;
           final status = _StatusCard(s, p);
