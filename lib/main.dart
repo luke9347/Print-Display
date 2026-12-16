@@ -150,7 +150,11 @@ class CamerasPage extends StatefulWidget {
 
 class _CamerasPageState extends State<CamerasPage> {
   String? selected; // null = all cameras, otherwise a printer's serial
-  bool split = false; // single camera + its status side by side
+
+  void _toggleSplit(AppState s) {
+    s.settings.cameraSplit = !s.settings.cameraSplit;
+    s.saveSettings();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -190,10 +194,10 @@ class _CamerasPageState extends State<CamerasPage> {
               },
             )
           else
-            IconButton(
-              tooltip: split ? 'Camera only' : 'Split: camera + status',
-              icon: Icon(split ? Icons.fullscreen : Icons.vertical_split_outlined),
-              onPressed: () => setState(() => split = !split),
+            FilledButton.tonalIcon(
+              onPressed: () => _toggleSplit(s),
+              icon: Icon(s.settings.cameraSplit ? Icons.fullscreen : Icons.vertical_split_outlined),
+              label: Text(s.settings.cameraSplit ? 'Camera only' : 'Show status'),
             ),
         ]),
       ),
@@ -251,7 +255,19 @@ class _CamerasPageState extends State<CamerasPage> {
   Widget _single(AppState s, Printer p) => Padding(
         padding: const EdgeInsets.all(10),
         child: LayoutBuilder(builder: (context, box) {
-          final cam = _CameraTile(s, p);
+          final split = s.settings.cameraSplit;
+          final cam = Stack(fit: StackFit.expand, children: [
+            _CameraTile(s, p),
+            Positioned(
+              top: 8,
+              left: 8,
+              child: FilledButton.tonalIcon(
+                onPressed: () => _toggleSplit(s),
+                icon: Icon(split ? Icons.close_fullscreen : Icons.analytics_outlined),
+                label: Text(split ? 'Hide status' : 'Show status'),
+              ),
+            ),
+          ]);
           if (!split) return cam;
           final wide = box.maxWidth > box.maxHeight;
           final status = _StatusCard(s, p);

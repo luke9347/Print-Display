@@ -60,6 +60,7 @@ class Settings {
   bool notifyEnabled = false;
   int stuckMinutes = 45;
   bool camerasFit = true; // all cameras fit the window (no scrolling)
+  bool cameraSplit = false; // single-printer view: camera + status side by side
 
   static Settings load() {
     final s = Settings();
@@ -72,6 +73,7 @@ class Settings {
         s.notifyEnabled = d['notify_enabled'] ?? false;
         s.stuckMinutes = (d['stuck_minutes'] ?? 45) as int;
         s.camerasFit = d['cameras_fit'] ?? true;
+        s.cameraSplit = d['camera_split'] ?? false;
         return s;
       }
       // first run: take the topic from the old display, but leave alerts off so they don't
@@ -95,6 +97,7 @@ class Settings {
       'notify_enabled': notifyEnabled,
       'stuck_minutes': stuckMinutes,
       'cameras_fit': camerasFit,
+      'camera_split': cameraSplit,
     }));
   }
 }
