@@ -40,10 +40,20 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath PrinterDisplay-Windows.zip
 
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppBuild=${{ github.run_number }} installer\printer_display.iss
+          if (-not (Test-Path PrinterDisplay-Setup.exe)) { throw "Installer was not created" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: PrinterDisplay-Windows
-          path: PrinterDisplay-Windows.zip
+          path: |
+            PrinterDisplay-Windows.zip
+            PrinterDisplay-Setup.exe
 
       - name: Publish as the "latest" release
         shell: pwsh
@@ -52,4 +62,4 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag 2>$null
           $LASTEXITCODE = 0
-          gh release create latest PrinterDisplay-Windows.zip --title "Printer Display (latest build)" --notes "build:${{ github.run_number }} | Built from $env:GITHUB_SHA. Unzip and run printer_display.exe. The app updates itself from here."
+          gh release create latest PrinterDisplay-Setup.exe PrinterDisplay-Windows.zip --title "Printer Display (latest build)" --notes "build:${{ github.run_number }} | Built from $env:GITHUB_SHA. Run PrinterDisplay-Setup.exe to install (or unzip PrinterDisplay-Windows.zip). The app updates itself from here."
