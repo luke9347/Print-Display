@@ -59,6 +59,7 @@ class Settings {
   String ntfyTopic = '';
   bool notifyEnabled = false;
   int stuckMinutes = 45;
+  bool camerasFit = true; // all cameras fit the window (no scrolling)
 
   static Settings load() {
     final s = Settings();
@@ -70,6 +71,7 @@ class Settings {
         s.ntfyTopic = d['ntfy_topic'] ?? '';
         s.notifyEnabled = d['notify_enabled'] ?? false;
         s.stuckMinutes = (d['stuck_minutes'] ?? 45) as int;
+        s.camerasFit = d['cameras_fit'] ?? true;
         return s;
       }
       // first run: take the topic from the old display, but leave alerts off so they don't
@@ -92,6 +94,7 @@ class Settings {
       'ntfy_topic': ntfyTopic,
       'notify_enabled': notifyEnabled,
       'stuck_minutes': stuckMinutes,
+      'cameras_fit': camerasFit,
     }));
   }
 }

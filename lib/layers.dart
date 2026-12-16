@@ -36,12 +36,45 @@ class LayerLog {
   File get historyFile => Paths.file('layer-history.csv');
 
   void load() {
+    _importOld();
     try {
       final d = jsonDecode(_lastFile.readAsStringSync()) as Map;
       d.forEach((k, v) {
         final r = LayerRecord.fromJson('$k', v as Map);
         if (r != null) last['$k'] = r;
       });
+    } catch (_) {}
+  }
+
+  /// Once: bring in the old Printer Display's history and last layers, so the schedule keeps
+  /// what it learned (each printer's speed and swap times) and interrupted prints still show.
+  void _importOld() {
+    final flag = Paths.file('imported-old-history.flag');
+    if (flag.existsSync()) return;
+    try {
+      Paths.dir.createSync(recursive: true);
+      final oldHist = Paths.oldFile('layer-history.csv');
+      if (oldHist.existsSync()) {
+        final lines = <String>{};
+        for (final f in [oldHist, historyFile]) {
+          if (f.existsSync()) lines.addAll(f.readAsLinesSync().skip(1).where((l) => l.trim().isNotEmpty));
+        }
+        final sorted = lines.toList()..sort(); // lines start with the time, so this is time order
+        historyFile.writeAsStringSync('time,printer,job,state,layer,layers,percent\n${sorted.join('\n')}\n');
+      }
+      final oldLast = Paths.oldFile('last-layers.json');
+      if (oldLast.existsSync()) {
+        final merged = <String, dynamic>{};
+        for (final f in [oldLast, _lastFile]) {
+          if (!f.existsSync()) continue;
+          (jsonDecode(f.readAsStringSync()) as Map).forEach((k, v) {
+            final cur = merged['$k'];
+            if (cur == null || ((v as Map)['at'] as num) > ((cur as Map)['at'] as num)) merged['$k'] = v;
+          });
+        }
+        _lastFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(merged));
+      }
+      flag.writeAsStringSync('${DateTime.now()}');
     } catch (_) {}
   }
 

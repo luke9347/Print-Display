@@ -5,8 +5,11 @@ import 'package:media_kit/media_kit.dart';
 import 'app_state.dart';
 import 'notify.dart';
 import 'printer.dart';
+import 'printing.dart';
 import 'queue.dart';
+import 'schedule.dart';
 import 'storage.dart';
+import 'updater.dart';
 
 const bg = Color(0xFF12161A), panel = Color(0xFF1B2127), line = Color(0xFF2D363F);
 const textC = Color(0xFFEEF2F4), dim = Color(0xFF9AA7B1);
@@ -64,17 +67,24 @@ class _HomeState extends State<Home> {
         listenable: widget.state,
         builder: (context, _) {
           final s = widget.state;
-          final bad = (s.queue.count['failed'] ?? 0) + (s.queue.count['stuck'] ?? 0) +
+          final schedBad = (s.queue.count['failed'] ?? 0) + (s.queue.count['stuck'] ?? 0) +
               (s.queue.count['paused'] ?? 0) + (s.queue.count['interrupted'] ?? 0);
+          final nowBad = s.now.where((r) => const {'failed', 'paused', 'stuck', 'offline_mid'}.contains(r.status)).length;
           final pages = [
             CamerasPage(s),
             StatusPage(s),
-            QueuePage(s),
+            PrintingPage(s),
+            SchedulePage(s),
             PrintersPage(s),
             SettingsPage(s),
           ];
           return Scaffold(
-            body: SafeArea(child: IndexedStack(index: tab, children: pages)),
+            body: SafeArea(
+              child: Column(children: [
+                if (s.update != null) _UpdateBanner(s),
+                Expanded(child: IndexedStack(index: tab, children: pages)),
+              ]),
+            ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: tab,
               onDestinationSelected: (i) => setState(() => tab = i),
@@ -83,8 +93,12 @@ class _HomeState extends State<Home> {
                 const NavigationDestination(icon: Icon(Icons.videocam_outlined), label: 'Cameras'),
                 const NavigationDestination(icon: Icon(Icons.dashboard_outlined), label: 'Status'),
                 NavigationDestination(
-                    icon: Badge(isLabelVisible: bad > 0, label: Text('$bad'), child: const Icon(Icons.list_alt)),
-                    label: 'Queue'),
+                    icon: Badge(isLabelVisible: nowBad > 0, label: Text('$nowBad'), child: const Icon(Icons.print)),
+                    label: 'Printing'),
+                NavigationDestination(
+                    icon: Badge(
+                        isLabelVisible: schedBad > 0, label: Text('$schedBad'), child: const Icon(Icons.event_note)),
+                    label: 'Project Schedule'),
                 NavigationDestination(
                     icon: Badge(
                         isLabelVisible: s.notAdded.isNotEmpty,
@@ -99,33 +113,170 @@ class _HomeState extends State<Home> {
       );
 }
 
-// ------------------------------------------------------------------ cameras
-
-class CamerasPage extends StatelessWidget {
-  const CamerasPage(this.s, {super.key});
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner(this.s);
   final AppState s;
 
   @override
-  Widget build(BuildContext context) {
-    if (s.printers.isEmpty) return const _Empty('No printers yet. Add them in the Printers tab.');
-    return LayoutBuilder(builder: (context, box) {
-      final cols = box.maxWidth > 900 ? 2 : (box.maxWidth > box.maxHeight ? 2 : 1);
-      return GridView.count(
-        padding: const EdgeInsets.all(10),
-        crossAxisCount: cols,
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: 16 / 10,
-        children: [for (final p in s.printers) _CameraTile(s, p)],
+  Widget build(BuildContext context) => Container(
+        color: const Color(0xFF173247),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(children: [
+          const Icon(Icons.system_update_alt, color: cPrinting),
+          const SizedBox(width: 12),
+          Expanded(
+            child: s.updateProgress == null
+                ? Text('A new version is available (build ${s.update!.build}). '
+                    'Updating restarts the app in a few seconds.')
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(s.updateStatus),
+                    const SizedBox(height: 4),
+                    LinearProgressIndicator(value: s.updateProgress, color: cPrinting, backgroundColor: line),
+                  ]),
+          ),
+          const SizedBox(width: 12),
+          if (s.updateProgress == null)
+            FilledButton(onPressed: s.installUpdate, child: const Text('Update now')),
+        ]),
       );
-    });
+}
+
+// ------------------------------------------------------------------ cameras
+
+class CamerasPage extends StatefulWidget {
+  const CamerasPage(this.s, {super.key});
+  final AppState s;
+  @override
+  State<CamerasPage> createState() => _CamerasPageState();
+}
+
+class _CamerasPageState extends State<CamerasPage> {
+  String? selected; // null = all cameras, otherwise a printer's serial
+  bool split = false; // single camera + its status side by side
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.s;
+    if (s.printers.isEmpty) return const _Empty('No printers yet. Add them in the Printers tab.');
+    final sel = s.printers.where((p) => p.serial == selected).firstOrNull;
+    return Column(children: [
+      // printer list: All + one tab per printer
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+        child: Row(children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Wrap(spacing: 8, children: [
+                ChoiceChip(
+                    label: const Text('All'),
+                    selected: sel == null,
+                    onSelected: (_) => setState(() => selected = null)),
+                for (final p in s.printers)
+                  ChoiceChip(
+                    avatar: CircleAvatar(backgroundColor: stateColor(p.state), radius: 5),
+                    label: Text(p.name),
+                    selected: sel == p,
+                    onSelected: (_) => setState(() => selected = p.serial),
+                  ),
+              ]),
+            ),
+          ),
+          if (sel == null)
+            IconButton(
+              tooltip: s.settings.camerasFit ? 'Fit to window (click to scroll instead)' : 'Scrolling (click to fit all)',
+              icon: Icon(s.settings.camerasFit ? Icons.fit_screen : Icons.view_agenda_outlined),
+              onPressed: () {
+                s.settings.camerasFit = !s.settings.camerasFit;
+                s.saveSettings();
+              },
+            )
+          else
+            IconButton(
+              tooltip: split ? 'Camera only' : 'Split: camera + status',
+              icon: Icon(split ? Icons.fullscreen : Icons.vertical_split_outlined),
+              onPressed: () => setState(() => split = !split),
+            ),
+        ]),
+      ),
+      Expanded(child: sel == null ? _all(s) : _single(s, sel)),
+    ]);
   }
+
+  Widget _all(AppState s) => LayoutBuilder(builder: (context, box) {
+        const gap = 10.0, aspect = 16 / 10;
+        final n = s.printers.length;
+        if (!s.settings.camerasFit) {
+          final cols = box.maxWidth > 900 ? 2 : 1;
+          return GridView.count(
+            padding: const EdgeInsets.all(gap),
+            crossAxisCount: cols,
+            mainAxisSpacing: gap,
+            crossAxisSpacing: gap,
+            childAspectRatio: aspect,
+            children: [for (final p in s.printers) _CameraTile(s, p, onOpen: () => setState(() => selected = p.serial))],
+          );
+        }
+        // fit every camera in the window: pick the column count that gives the biggest tiles
+        var best = (cols: 1, w: 0.0, h: 0.0);
+        for (var cols = 1; cols <= n; cols++) {
+          final rows = (n / cols).ceil();
+          var w = (box.maxWidth - (cols + 1) * gap) / cols;
+          var h = w / aspect;
+          if (rows * h + (rows + 1) * gap > box.maxHeight) {
+            h = (box.maxHeight - (rows + 1) * gap) / rows;
+            w = h * aspect;
+          }
+          if (w * h > best.w * best.h) best = (cols: cols, w: w, h: h);
+        }
+        final rows = (n / best.cols).ceil();
+        return Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (var r = 0; r < rows; r++)
+              Padding(
+                padding: const EdgeInsets.all(gap / 2),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  for (final p in s.printers.skip(r * best.cols).take(best.cols))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+                      child: SizedBox(
+                          width: best.w,
+                          height: best.h,
+                          child: _CameraTile(s, p, onOpen: () => setState(() => selected = p.serial))),
+                    ),
+                ]),
+              ),
+          ]),
+        );
+      });
+
+  Widget _single(AppState s, Printer p) => Padding(
+        padding: const EdgeInsets.all(10),
+        child: LayoutBuilder(builder: (context, box) {
+          final cam = _CameraTile(s, p);
+          if (!split) return cam;
+          final wide = box.maxWidth > box.maxHeight;
+          final status = _StatusCard(s, p);
+          return wide
+              ? Row(children: [
+                  Expanded(flex: 3, child: cam),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 2, child: status),
+                ])
+              : Column(children: [
+                  Expanded(flex: 3, child: cam),
+                  const SizedBox(height: 10),
+                  Expanded(flex: 2, child: status),
+                ]);
+        }),
+      );
 }
 
 class _CameraTile extends StatelessWidget {
-  const _CameraTile(this.s, this.p);
+  const _CameraTile(this.s, this.p, {this.onOpen});
   final AppState s;
   final Printer p;
+  final VoidCallback? onOpen; // tap a tile in "All" to open that printer's camera
 
   @override
   Widget build(BuildContext context) {
@@ -137,6 +288,7 @@ class _CameraTile extends StatelessWidget {
         color: Colors.black,
         child: Stack(fit: StackFit.expand, children: [
           if (cam != null) cam.view(),
+          if (onOpen != null) Positioned.fill(child: GestureDetector(onDoubleTap: onOpen, behavior: HitTestBehavior.translucent)),
           Positioned(
             top: 8,
             right: 8,
@@ -241,88 +393,40 @@ class _StatusCard extends StatelessWidget {
   }
 }
 
-// ------------------------------------------------------------------ queue
+// ------------------------------------------------------------------ status rows (shared look)
 
-class QueuePage extends StatelessWidget {
-  const QueuePage(this.s, {super.key});
-  final AppState s;
+Color statusColor(String st) => switch (st) {
+      'done' => cDone,
+      'printing' => cPaused,
+      'waiting' || 'idle' || 'offline' => line,
+      _ => cFailed,
+    };
 
-  Color _c(String st) => switch (st) {
-        'done' => cDone,
-        'printing' => cPaused,
-        'waiting' => line,
-        _ => cFailed,
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    final q = s.queue;
-    final c = q.count;
-    final bad = (c['failed'] ?? 0) + (c['stuck'] ?? 0) + (c['paused'] ?? 0) + (c['interrupted'] ?? 0);
-    final rows = <Widget>[
-      Wrap(crossAxisAlignment: WrapCrossAlignment.end, spacing: 18, runSpacing: 4, children: [
-        Text(
-            q.eta != null
-                ? 'All done ≈ ${fmtTime(q.eta)}'
-                : (q.items.isEmpty ? 'Queue is empty' : 'Queue complete'),
-            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
-        Text('${c['done'] ?? 0} done · ${c['printing'] ?? 0} printing · ${c['waiting'] ?? 0} waiting'
-            '${bad > 0 ? ' · $bad need attention' : ''}',
-            style: const TextStyle(color: dim, fontSize: 16)),
-      ]),
-      if (q.error.isNotEmpty) Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Text(q.error, style: const TextStyle(color: cFailed))),
-    ];
-    String? last;
-    for (final r in q.items) {
-      if (r.printer != last) {
-        last = r.printer;
-        final mine = q.items.where((x) => x.printer == r.printer && x.eta != null).map((x) => x.eta!).toList();
-        final end = mine.isEmpty ? null : mine.reduce((a, b) => a.isAfter(b) ? a : b);
-        final lr = q.learned[r.printer];
-        final bits = <String>[];
-        if (lr != null && lr.samples > 0) {
-          bits.add((lr.factor - 1).abs() < 0.03
-              ? 'on estimate'
-              : '${((lr.factor - 1).abs() * 100).round()}% ${lr.factor > 1 ? 'slower' : 'faster'} than estimates');
-        }
-        if (lr != null && lr.swapsSeen > 0) bits.add('swaps ~${lr.swapMinutes.round()} min');
-        rows.add(Padding(
-          padding: const EdgeInsets.only(top: 16, bottom: 4),
-          child: Row(children: [
-            Text(r.printer, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: dim)),
-            if (bits.isNotEmpty) Text('  · ${bits.join(' · ')}', style: const TextStyle(color: dim)),
-            const Spacer(),
-            Text(end != null ? 'done ≈ ${fmtTime(end)}' : 'all done',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: dim)),
-          ]),
-        ));
-      }
-      rows.add(_QueueRow(r, _c(r.status)));
-    }
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 14, 16, 24), children: rows);
-  }
-}
-
-class _QueueRow extends StatelessWidget {
-  const _QueueRow(this.r, this.c);
-  final QueueItem r;
-  final Color c;
+class StatusRow extends StatelessWidget {
+  const StatusRow({
+    super.key,
+    required this.status,
+    required this.title,
+    required this.subtitle,
+    required this.middle,
+    required this.label,
+    this.percent,
+    this.notes = const [],
+    this.when = '',
+    this.trailing,
+  });
+  final String status, title, subtitle, middle, label, when;
+  final int? percent;
+  final List<String> notes;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    final notes = <String>[
-      if (r.note.isNotEmpty) r.note,
-      if (r.status == 'done' && r.took != null)
-        'took ${fmtDuration(r.took!)} (est. ${fmtDuration(r.hours)})'
-      else if (r.started != null && r.status != 'waiting')
-        'started ${fmtTime(r.started)}',
-    ];
-    final icon = switch (r.status) {
+    final c = statusColor(status);
+    final quiet = const {'waiting', 'idle', 'offline'}.contains(status);
+    final icon = switch (status) {
       'done' => Icons.check,
-      'waiting' => null,
-      'printing' => null,
+      'waiting' || 'printing' || 'idle' || 'offline' => null,
       _ => Icons.close,
     };
     return Container(
@@ -339,8 +443,8 @@ class _QueueRow extends StatelessWidget {
           height: 28,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: r.status == 'waiting' ? null : c,
-            border: r.status == 'waiting' ? Border.all(color: line, width: 2) : null,
+            color: quiet ? null : c,
+            border: quiet ? Border.all(color: line, width: 2) : null,
           ),
           child: icon == null ? null : Icon(icon, size: 18, color: bg),
         ),
@@ -348,41 +452,332 @@ class _QueueRow extends StatelessWidget {
         Expanded(
           flex: 5,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(r.file, style: const TextStyle(fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis),
-            Text('plate ${r.plate}${r.on != null && r.on != r.printer ? ' · on ${r.on}' : ''}',
-                style: const TextStyle(color: dim, fontSize: 14)),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis),
+            Text(subtitle, style: const TextStyle(color: dim, fontSize: 14), overflow: TextOverflow.ellipsis),
           ]),
         ),
         Expanded(
             flex: 6,
-            child: Text(r.contents,
-                style: const TextStyle(color: dim, fontSize: 14), overflow: TextOverflow.ellipsis)),
+            child: Text(middle, style: const TextStyle(color: dim, fontSize: 14), overflow: TextOverflow.ellipsis)),
         const SizedBox(width: 12),
         Expanded(
           flex: 5,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(r.status == 'printing' && r.percent != null ? '${r.label} ${r.percent}%' : r.label,
-                style: TextStyle(fontWeight: FontWeight.w600, color: r.status == 'waiting' ? dim : c)),
-            if (r.percent != null && const {'printing', 'paused', 'stuck'}.contains(r.status))
+            Text(status == 'printing' && percent != null ? '$label $percent%' : label,
+                style: TextStyle(fontWeight: FontWeight.w600, color: quiet ? dim : c)),
+            if (percent != null && const {'printing', 'paused', 'stuck'}.contains(status))
               Padding(
                 padding: const EdgeInsets.only(top: 5),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
-                      value: (r.percent ?? 0) / 100, minHeight: 8, color: c, backgroundColor: line),
+                      value: (percent ?? 0) / 100, minHeight: 8, color: c, backgroundColor: line),
                 ),
               ),
-            if (notes.isNotEmpty)
+            if (notes.where((n) => n.isNotEmpty).isNotEmpty)
               Padding(
                   padding: const EdgeInsets.only(top: 3),
-                  child: Text(notes.join(' · '), style: const TextStyle(color: dim, fontSize: 13))),
+                  child: Text(notes.where((n) => n.isNotEmpty).join(' · '),
+                      style: const TextStyle(color: dim, fontSize: 13))),
           ]),
         ),
-        SizedBox(
-          width: 118,
-          child: Text(r.status == 'done' ? fmtTime(r.finished) : fmtTime(r.eta), textAlign: TextAlign.right),
+        SizedBox(width: 118, child: Text(when, textAlign: TextAlign.right)),
+        if (trailing != null) trailing!,
+      ]),
+    );
+  }
+}
+
+Widget sectionTitle(String t, [String right = '']) => Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 4),
+      child: Row(children: [
+        Expanded(child: Text(t, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: dim))),
+        Text(right, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: dim)),
+      ]),
+    );
+
+// ------------------------------------------------------------------ printing (what's on each printer now)
+
+class PrintingPage extends StatelessWidget {
+  const PrintingPage(this.s, {super.key});
+  final AppState s;
+
+  @override
+  Widget build(BuildContext context) {
+    if (s.printers.isEmpty) return const _Empty('No printers yet. Add them in the Printers tab.');
+    final busy = s.now.where((r) => r.status == 'printing').length;
+    final ends = s.now.map((r) => r.eta).whereType<DateTime>().toList();
+    final last = ends.isEmpty ? null : ends.reduce((a, b) => a.isAfter(b) ? a : b);
+    final bad = s.now.where((r) => const {'failed', 'paused', 'stuck', 'offline_mid'}.contains(r.status)).length;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 14, 16, 24), children: [
+      Wrap(crossAxisAlignment: WrapCrossAlignment.end, spacing: 18, runSpacing: 4, children: [
+        Text(busy == 0 ? 'Nothing printing' : '$busy printing',
+            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
+        if (last != null) Text('last one done ≈ ${fmtTime(last)}', style: const TextStyle(color: dim, fontSize: 16)),
+        if (bad > 0) Text('$bad need attention', style: const TextStyle(color: cFailed, fontSize: 16)),
+      ]),
+      sectionTitle('NOW'),
+      for (final r in s.now)
+        StatusRow(
+          status: r.status == 'offline_mid' ? 'interrupted' : r.status,
+          title: r.printer.name,
+          subtitle: r.printer.modelName,
+          middle: r.job.isEmpty ? '' : r.job,
+          label: r.label,
+          percent: r.percent,
+          notes: [r.note, if (r.started != null) 'started ${fmtTime(r.started)}'],
+          when: fmtTime(r.eta),
+        ),
+      if (s.recent.isNotEmpty) sectionTitle('RECENT'),
+      for (final j in s.recent)
+        StatusRow(
+          status: j.ok ? 'done' : 'failed',
+          title: j.job,
+          subtitle: j.printer,
+          middle: '',
+          label: j.ok ? 'Finished' : 'Failed / cancelled',
+          notes: [
+            if (!j.ok) 'stopped at ${j.where}',
+            'took ${fmtDuration(j.ended.difference(j.started).inSeconds / 3600)}',
+          ],
+          when: fmtTime(j.ended),
+        ),
+    ]);
+  }
+}
+
+// ------------------------------------------------------------------ project schedule (editable)
+
+class SchedulePage extends StatelessWidget {
+  const SchedulePage(this.s, {super.key});
+  final AppState s;
+
+  Future<void> _edit(BuildContext context, PlanItem? item, {int? insertAt}) async {
+    final r = await showDialog<PlanItem>(
+        context: context, builder: (_) => PlanDialog(item, [for (final p in s.printers) p.name]));
+    if (r == null) return;
+    if (item == null) {
+      s.schedule.items.insert(insertAt ?? s.schedule.items.length, r);
+    } else {
+      item
+        ..printer = r.printer
+        ..file = r.file
+        ..plate = r.plate
+        ..contents = r.contents
+        ..hours = r.hours
+        ..override = r.override;
+    }
+    s.saveSchedule();
+  }
+
+  void _move(int i, int by) {
+    final items = s.schedule.items;
+    final it = items[i];
+    // move within the same printer's list: swap with the next/previous row of that printer
+    var j = i + by;
+    while (j >= 0 && j < items.length && items[j].printer != it.printer) {
+      j += by;
+    }
+    if (j < 0 || j >= items.length) return;
+    items[i] = items[j];
+    items[j] = it;
+    s.saveSchedule();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = s.queue;
+    final c = q.count;
+    final bad = (c['failed'] ?? 0) + (c['stuck'] ?? 0) + (c['paused'] ?? 0) + (c['interrupted'] ?? 0);
+    final rows = <Widget>[
+      Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 18, runSpacing: 8, children: [
+        Text(q.eta != null ? 'All done ≈ ${fmtTime(q.eta)}' : (q.items.isEmpty ? 'No plates scheduled' : 'Schedule complete'),
+            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
+        Text('${c['done'] ?? 0} done · ${c['printing'] ?? 0} printing · ${c['waiting'] ?? 0} waiting'
+            '${bad > 0 ? ' · $bad need attention' : ''}',
+            style: const TextStyle(color: dim, fontSize: 16)),
+        FilledButton.icon(onPressed: () => _edit(context, null), icon: const Icon(Icons.add), label: const Text('Add plate')),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.file_download_outlined),
+          label: const Text('Import from Excel'),
+          onPressed: () async {
+            final yes = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Replace the schedule?'),
+                content: Text('This replaces every plate here with the ones in\n${s.queueFile.file.path}'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Replace')),
+                ],
+              ),
+            );
+            if (yes != true) return;
+            final err = s.reimportSchedule();
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(err ?? 'Imported ${s.schedule.items.length} plates.')));
+            }
+          },
         ),
       ]),
+      if (q.error.isNotEmpty)
+        Padding(padding: const EdgeInsets.only(top: 6), child: Text(q.error, style: const TextStyle(color: cFailed))),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text('Statuses follow the printers by job name ("file_plate_N"). '
+            'Use ⋮ on a row to edit it, reorder it, or set its status yourself if it didn’t update.',
+            style: TextStyle(color: dim, fontSize: 13)),
+      ),
+    ];
+    String? last;
+    for (final r in q.items) {
+      if (r.printer != last) {
+        last = r.printer;
+        final mine = q.items.where((x) => x.printer == r.printer && x.eta != null).map((x) => x.eta!).toList();
+        final end = mine.isEmpty ? null : mine.reduce((a, b) => a.isAfter(b) ? a : b);
+        final lr = q.learned[r.printer];
+        final bits = <String>[];
+        if (lr != null && lr.samples > 0) {
+          bits.add((lr.factor - 1).abs() < 0.03
+              ? 'on estimate'
+              : '${((lr.factor - 1).abs() * 100).round()}% ${lr.factor > 1 ? 'slower' : 'faster'} than estimates');
+        }
+        if (lr != null && lr.swapsSeen > 0) bits.add('swaps ~${lr.swapMinutes.round()} min');
+        rows.add(sectionTitle('${r.printer}${bits.isEmpty ? '' : '  · ${bits.join(' · ')}'}',
+            end != null ? 'done ≈ ${fmtTime(end)}' : 'all done'));
+      }
+      final item = s.schedule.items[r.index];
+      rows.add(StatusRow(
+        status: r.status,
+        title: r.file,
+        subtitle: 'plate ${r.plate} · est. ${fmtDuration(r.hours)}${r.on != null && r.on != r.printer ? ' · on ${r.on}' : ''}',
+        middle: r.contents,
+        label: r.label,
+        percent: r.percent,
+        notes: [
+          r.note,
+          if (r.status == 'done' && r.took != null)
+            'took ${fmtDuration(r.took!)}'
+          else if (r.started != null && r.status != 'waiting')
+            'started ${fmtTime(r.started)}',
+        ],
+        when: r.status == 'done' ? fmtTime(r.finished) : fmtTime(r.eta),
+        trailing: PopupMenuButton<String>(
+          tooltip: 'Edit',
+          onSelected: (v) async {
+            switch (v) {
+              case 'edit':
+                await _edit(context, item);
+              case 'add':
+                await _edit(context, null, insertAt: r.index + 1);
+              case 'up':
+                _move(r.index, -1);
+              case 'down':
+                _move(r.index, 1);
+              case 'delete':
+                s.schedule.items.removeAt(r.index);
+                s.saveSchedule();
+              default: // status overrides
+                item.override = v == 'auto' ? '' : v;
+                s.saveSchedule();
+            }
+          },
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'edit', child: Text('Edit…')),
+            const PopupMenuItem(value: 'add', child: Text('Add a plate after this…')),
+            const PopupMenuItem(value: 'up', child: Text('Move up')),
+            const PopupMenuItem(value: 'down', child: Text('Move down')),
+            const PopupMenuDivider(),
+            CheckedPopupMenuItem(value: 'auto', checked: item.override.isEmpty, child: const Text('Status: follow the printer')),
+            CheckedPopupMenuItem(value: 'waiting', checked: item.override == 'waiting', child: const Text('Mark waiting')),
+            CheckedPopupMenuItem(value: 'printing', checked: item.override == 'printing', child: const Text('Mark printing')),
+            CheckedPopupMenuItem(value: 'done', checked: item.override == 'done', child: const Text('Mark done')),
+            CheckedPopupMenuItem(value: 'failed', checked: item.override == 'failed', child: const Text('Mark failed')),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: cFailed))),
+          ],
+        ),
+      ));
+    }
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 14, 16, 24), children: rows);
+  }
+}
+
+class PlanDialog extends StatefulWidget {
+  const PlanDialog(this.item, this.printers, {super.key});
+  final PlanItem? item;
+  final List<String> printers;
+  @override
+  State<PlanDialog> createState() => _PlanDialogState();
+}
+
+class _PlanDialogState extends State<PlanDialog> {
+  late String printer = widget.item?.printer ?? (widget.printers.isNotEmpty ? widget.printers.first : '');
+  late final file = TextEditingController(text: widget.item?.file ?? '');
+  late final plate = TextEditingController(text: '${widget.item?.plate ?? 1}');
+  late final contents = TextEditingController(text: widget.item?.contents ?? '');
+  late final time = TextEditingController(
+      text: widget.item == null
+          ? ''
+          : '${(widget.item!.hours * 60).round() ~/ 60}:${((widget.item!.hours * 60).round() % 60).toString().padLeft(2, '0')}');
+  late String override = widget.item?.override ?? '';
+  String error = '';
+
+  double? _hours(String t) {
+    final m = RegExp(r'^\s*(\d+)\s*[:h]\s*(\d{1,2})\s*m?\s*$').firstMatch(t);
+    if (m != null) return int.parse(m.group(1)!) + int.parse(m.group(2)!) / 60;
+    return double.tryParse(t.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final names = {...widget.printers, if (printer.isNotEmpty) printer}.toList();
+    return AlertDialog(
+      title: Text(widget.item == null ? 'Add a plate' : 'Edit plate'),
+      content: SizedBox(
+        width: 460,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          DropdownButtonFormField<String>(
+            initialValue: printer.isEmpty ? null : printer,
+            decoration: const InputDecoration(labelText: 'Printer'),
+            items: [for (final n in names) DropdownMenuItem(value: n, child: Text(n))],
+            onChanged: (v) => setState(() => printer = v ?? printer),
+          ),
+          TextField(controller: file, decoration: const InputDecoration(labelText: 'File (as named in Bambu Studio)')),
+          TextField(controller: plate, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Plate')),
+          TextField(controller: contents, decoration: const InputDecoration(labelText: 'What’s on it')),
+          TextField(controller: time, decoration: const InputDecoration(labelText: 'Print time (h:mm)', hintText: '5:04')),
+          DropdownButtonFormField<String>(
+            initialValue: override,
+            decoration: const InputDecoration(labelText: 'Status'),
+            items: const [
+              DropdownMenuItem(value: '', child: Text('Follow the printer')),
+              DropdownMenuItem(value: 'waiting', child: Text('Waiting (set by you)')),
+              DropdownMenuItem(value: 'printing', child: Text('Printing (set by you)')),
+              DropdownMenuItem(value: 'done', child: Text('Done (set by you)')),
+              DropdownMenuItem(value: 'failed', child: Text('Failed (set by you)')),
+            ],
+            onChanged: (v) => setState(() => override = v ?? ''),
+          ),
+          if (error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error, style: const TextStyle(color: cFailed))),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            final h = _hours(time.text);
+            final pl = int.tryParse(plate.text.trim());
+            if (printer.isEmpty || file.text.trim().isEmpty || pl == null || h == null) {
+              setState(() => error = 'Fill in the printer, file, plate number and a print time like 5:04.');
+              return;
+            }
+            Navigator.pop(context, PlanItem(printer, file.text.trim(), pl, contents.text.trim(), h, override));
+          },
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }
@@ -591,15 +986,28 @@ class _SettingsPageState extends State<SettingsPage> {
         Flexible(child: Text(testResult, style: const TextStyle(color: dim))),
       ]),
       const SizedBox(height: 28),
+      const Text('UPDATES', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      Text(widget.s.updateStatus.isEmpty ? 'Checks GitHub for a new version at start-up and every 6 hours.' : widget.s.updateStatus,
+          style: const TextStyle(color: dim)),
+      const SizedBox(height: 8),
+      Row(children: [
+        OutlinedButton(onPressed: () => widget.s.checkUpdate(manual: true), child: const Text('Check now')),
+        const SizedBox(width: 10),
+        if (widget.s.update != null)
+          FilledButton(onPressed: widget.s.installUpdate, child: Text('Update to build ${widget.s.update!.build}')),
+      ]),
+      const SizedBox(height: 28),
       const Text('FILES', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
       const SizedBox(height: 6),
       SelectableText('App folder: ${Paths.dir.path}\n'
-          'Print queue: ${widget.s.queue.file}\n'
+          'Project schedule: ${Paths.file('schedule.json').path}\n'
+          'Imported from: ${widget.s.schedule.source.isEmpty ? '(nothing yet)' : widget.s.schedule.source}\n'
           'Layer record: ${Paths.file('last-layers.json').path}\n'
           'Layer history: ${Paths.file('layer-history.csv').path}',
           style: const TextStyle(color: dim, height: 1.6)),
       const SizedBox(height: 10),
-      const Text('Printer Display 3.0', style: TextStyle(color: dim)),
+      Text('Printer Display 3.1 (build $buildNumber)', style: const TextStyle(color: dim)),
     ]);
   }
 }

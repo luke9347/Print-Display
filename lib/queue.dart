@@ -6,13 +6,15 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
-import 'printer.dart';
 import 'layers.dart';
+import 'printer.dart';
+import 'schedule.dart';
 import 'storage.dart';
 
 class QueueItem {
-  QueueItem(this.printer, this.file, this.plate, this.contents, this.hours);
-  final String printer, file, contents;
+  QueueItem(this.index, this.printer, this.file, this.plate, this.contents, this.hours, this.override);
+  final int index; // position in the schedule
+  final String printer, file, contents, override;
   final int plate;
   final double hours; // estimated print time
 
@@ -45,15 +47,8 @@ String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
 // ------------------------------------------------------------------ reading the Excel file
 
-class _Raw {
-  List<QueueItem> items = [];
-  double swap = 15;
-}
-
 class QueueFile {
   File? _file;
-  int _sig = -1;
-  _Raw _raw = _Raw();
   String error = '';
 
   File get file {
@@ -63,25 +58,22 @@ class QueueFile {
     return old.existsSync() ? old : own;
   }
 
-  _Raw read() {
+  /// The plates and swap time in Print Queue.xlsx, or null (see [error]).
+  (List<PlanItem>, double)? readItems() {
     final f = file;
     _file = f;
     if (!f.existsSync()) {
-      error = 'No queue file. Put "Print Queue.xlsx" in ${Paths.dir.path}';
-      _raw = _Raw();
-      return _raw;
+      error = 'No "Print Queue.xlsx" found in ${Paths.dir.path} or ${Paths.oldDir.path}';
+      return null;
     }
     try {
-      final st = f.statSync();
-      final sig = st.modified.millisecondsSinceEpoch ^ st.size;
-      if (sig == _sig) return _raw;
-      _raw = _parse(f.readAsBytesSync());
-      _sig = sig;
+      final r = _parse(f.readAsBytesSync());
       error = '';
+      return r;
     } catch (e) {
-      error = "Couldn't read the queue file: $e"; // half-saved file: keep the last good queue
+      error = "Couldn't read the queue file: $e";
+      return null;
     }
-    return _raw;
   }
 
   String get path => _file?.path ?? file.path;
@@ -137,16 +129,17 @@ class QueueFile {
     return rows;
   }
 
-  static _Raw _parse(List<int> bytes) {
+  static (List<PlanItem>, double) _parse(List<int> bytes) {
     final rows = _rows(bytes);
     final keys = rows.keys.toList()..sort();
     int? head;
     var cols = <String, String>{};
-    final out = _Raw();
+    final items = <PlanItem>[];
+    var swap = 15.0;
     for (final r in keys) {
       final cells = rows[r]!;
       final a = '${cells['A'] ?? ''}'.trim().toLowerCase();
-      if (a.startsWith('swap time') && cells['B'] is double) out.swap = cells['B'];
+      if (a.startsWith('swap time') && cells['B'] is double) swap = cells['B'];
       final names = <String, String>{
         for (final e in cells.entries)
           if (e.value is String) (e.value as String).trim().toLowerCase(): e.key
@@ -165,14 +158,14 @@ class QueueFile {
       if (printer.isEmpty || file.isEmpty) break;
       final plate = get('plate');
       final hours = get('print time');
-      out.items.add(QueueItem(
+      items.add(PlanItem(
           printer,
           file,
           plate is double ? plate.round() : int.tryParse('${plate ?? 1}') ?? 1,
           '${get('contents') ?? ''}',
           hours is double ? hours * 24 : 0)); // Excel times are fractions of a day
     }
-    return out;
+    return (items, swap);
   }
 }
 
@@ -183,7 +176,7 @@ class _Run {
   final String printer;
   final DateTime start;
   DateTime? ended, last;
-  String state = '', layer = '', layers = '', time = '';
+  String state = '', layer = '', layers = '', time = '', jobName = '';
 }
 
 class History {
@@ -242,7 +235,8 @@ class History {
         ..state = c[3]
         ..layer = c[4]
         ..layers = c[5]
-        ..time = c[0];
+        ..time = c[0]
+        ..jobName = c[2];
       if (ends) j.ended = t;
     }
   }
@@ -256,18 +250,16 @@ double _median(List<double> v) {
   return n.isOdd ? v[n ~/ 2] : (v[n ~/ 2 - 1] + v[n ~/ 2]) / 2;
 }
 
-QueueResult queueStatus(QueueFile qf, History hist, LayerLog layers, List<Printer> printers,
+QueueResult queueStatus(ScheduleStore plan, History hist, LayerLog layers, List<Printer> printers,
     {int stuckMinutes = 45}) {
   final now = DateTime.now();
-  final raw = qf.read();
   hist.read(layers.historyFile);
-  final res = QueueResult()
-    ..error = qf.error
-    ..file = qf.path;
+  final res = QueueResult()..file = plan.source;
   final byName = {for (final p in printers) p.name: p};
 
-  for (final it in raw.items) {
-    final r = QueueItem(it.printer, it.file, it.plate, it.contents, it.hours);
+  for (var i = 0; i < plan.items.length; i++) {
+    final it = plan.items[i];
+    final r = QueueItem(i, it.printer, it.file, it.plate, it.contents, it.hours, it.override);
     final key = '${norm(it.file)}plate${it.plate}';
     final keys = {key, if (it.plate == 1) norm(it.file)};
     Printer? cur;
@@ -336,6 +328,18 @@ QueueResult queueStatus(QueueFile qf, History hist, LayerLog layers, List<Printe
           ..note = 'last seen at $where, ${fmtTime(h.last)}';
       }
     }
+    if (it.override.isNotEmpty && it.override != r.status) {
+      const labels = {'waiting': 'Waiting', 'printing': 'Printing', 'done': 'Finished', 'failed': 'Failed / cancelled'};
+      r
+        ..status = it.override
+        ..label = '${labels[it.override] ?? it.override} (set by you)';
+      if (it.override == 'done') r.percent = 100;
+      if (it.override == 'waiting') {
+        r
+          ..percent = null
+          ..minutesLeft = null;
+      }
+    }
     res.items.add(r);
   }
 
@@ -364,7 +368,7 @@ QueueResult queueStatus(QueueFile qf, History hist, LayerLog layers, List<Printe
         if (g >= 2 && g <= 240) gaps.add(g); // ignore overnight gaps
       }
     }
-    final swap = gaps.isEmpty ? raw.swap : _median(gaps).clamp(5.0, 90.0).toDouble();
+    final swap = gaps.isEmpty ? plan.swapMinutes : _median(gaps).clamp(5.0, 90.0).toDouble();
     res.learned[name] = Learned(factor, swap, ratios.length, gaps.length);
   }
 

@@ -34,7 +34,7 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
 
       - name: Build
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=BUILD_NUMBER=${{ github.run_number }}
 
       - name: Zip
         shell: pwsh
@@ -52,4 +52,4 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag 2>$null
           $LASTEXITCODE = 0
-          gh release create latest PrinterDisplay-Windows.zip --title "Printer Display (latest build)" --notes "Built from $env:GITHUB_SHA. Unzip and run printer_display.exe."
+          gh release create latest PrinterDisplay-Windows.zip --title "Printer Display (latest build)" --notes "build:${{ github.run_number }} | Built from $env:GITHUB_SHA. Unzip and run printer_display.exe. The app updates itself from here."

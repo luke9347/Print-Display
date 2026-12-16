@@ -8,8 +8,11 @@ import 'discovery.dart';
 import 'layers.dart';
 import 'notify.dart';
 import 'printer.dart';
+import 'printing.dart';
 import 'queue.dart';
+import 'schedule.dart';
 import 'storage.dart';
+import 'updater.dart';
 
 class AppState extends ChangeNotifier {
   final List<Printer> printers = [];
@@ -18,14 +21,21 @@ class AppState extends ChangeNotifier {
   final Settings settings = Settings.load();
   final LayerLog layers = LayerLog();
   final QueueFile queueFile = QueueFile();
+  final ScheduleStore schedule = ScheduleStore();
   final History history = History();
   final Notifier notifier = Notifier();
   QueueResult queue = QueueResult();
+  List<NowRow> now = [];
+  List<RecentRow> recent = [];
+  UpdateInfo? update;
+  String updateStatus = '';
+  double? updateProgress;
   late final Discovery _discovery = Discovery(_onFound);
-  Timer? _tick, _notifyTick;
+  Timer? _tick, _notifyTick, _updateTick;
 
   Future<void> start() async {
     layers.load();
+    schedule.load(queueFile);
     for (final s in loadPrinters()) {
       _add(Printer(serial: s.serial, name: s.name, model: s.model, ip: s.ip, code: s.code), save: false);
     }
@@ -36,6 +46,65 @@ class AppState extends ChangeNotifier {
     _notifyTick = Timer.periodic(const Duration(seconds: 20), (_) {
       notifier.check(settings, printers, layers, queue);
     });
+    checkUpdate();
+    _updateTick = Timer.periodic(const Duration(hours: 6), (_) => checkUpdate());
+  }
+
+  // ---------------------------------------------------------------- updates
+
+  Future<void> checkUpdate({bool manual = false}) async {
+    if (buildNumber == 0) {
+      updateStatus = 'Development build: updates are off';
+      notifyListeners();
+      return;
+    }
+    if (manual) {
+      updateStatus = 'Checking\u2026';
+      notifyListeners();
+    }
+    try {
+      update = await checkForUpdate();
+      updateStatus = update == null ? 'Up to date (build $buildNumber)' : 'Build ${update!.build} is available';
+    } catch (e) {
+      updateStatus = "Couldn't check for updates: $e";
+    }
+    notifyListeners();
+  }
+
+  Future<void> installUpdate() async {
+    final u = update;
+    if (u == null) return;
+    if (!canUpdateInPlace()) {
+      updateStatus = "Can't update here: move the app's folder out of Program Files (e.g. to Documents).";
+      notifyListeners();
+      return;
+    }
+    try {
+      updateProgress = 0;
+      updateStatus = 'Downloading build ${u.build}\u2026';
+      notifyListeners();
+      await downloadAndInstall(u, (f) {
+        updateProgress = f;
+        notifyListeners();
+      });
+    } catch (e) {
+      updateProgress = null;
+      updateStatus = 'Update failed: $e';
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------- schedule edits
+
+  void saveSchedule() {
+    schedule.save();
+    _refreshQueue();
+  }
+
+  String? reimportSchedule() {
+    final err = schedule.importExcel(queueFile);
+    _refreshQueue();
+    return err;
   }
 
   void _add(Printer p, {bool save = true}) {
@@ -68,10 +137,14 @@ class AppState extends ChangeNotifier {
 
   void _refreshQueue() {
     try {
-      queue = queueStatus(queueFile, history, layers, printers, stuckMinutes: settings.stuckMinutes);
+      queue = queueStatus(schedule, history, layers, printers, stuckMinutes: settings.stuckMinutes);
     } catch (e) {
-      queue = QueueResult()..error = 'Queue error: $e';
+      queue = QueueResult()..error = 'Schedule error: $e';
     }
+    try {
+      now = printingNow(printers, layers, history, settings.stuckMinutes);
+      recent = recentJobs(history);
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -119,6 +192,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _tick?.cancel();
     _notifyTick?.cancel();
+    _updateTick?.cancel();
     _discovery.stop();
     for (final p in printers) {
       p.stop();
