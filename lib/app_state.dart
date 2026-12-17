@@ -1,5 +1,7 @@
 // Everything the screens show: printers, cameras, found printers, queue, settings.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -11,6 +13,7 @@ import 'printer.dart';
 import 'printing.dart';
 import 'queue.dart';
 import 'schedule.dart';
+import 'share.dart';
 import 'storage.dart';
 import 'updater.dart';
 
@@ -31,6 +34,19 @@ class AppState extends ChangeNotifier {
   String updateStatus = '';
   double? updateProgress;
   bool justUpdated = false;
+
+  // ---- sharing the schedule (boss / follower)
+  final FileIndex fileIndex = FileIndex();
+  ShareServer? shareServer;
+  ShareClient? shareClient;
+  bool _pendingPush = false;
+  DateTime _lastHistoryPull = DateTime(2000), _lastFilesPull = DateTime(2000);
+  bool get isFollower => shareClient != null;
+  File get bossHistoryFile => Paths.file('boss-history.csv');
+  String get shareStatus => shareServer?.status ?? shareClient?.status ?? '';
+
+  /// The .3mf files this computer can see for the schedule (its own, or the boss's).
+  List<FileEntry> get scheduleFiles => shareClient?.files ?? fileIndex.files;
   late final Discovery _discovery = Discovery(_onFound);
   Timer? _tick, _notifyTick, _updateTick;
 
@@ -38,6 +54,7 @@ class AppState extends ChangeNotifier {
     applyCameraSettings(reconnect: false);
     layers.load();
     schedule.load(queueFile);
+    await applySharing();
     for (final s in loadPrinters()) {
       _add(Printer(serial: s.serial, name: s.name, model: s.model, ip: s.ip, code: s.code), save: false);
     }
@@ -103,12 +120,124 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- schedule edits
 
   void saveSchedule() {
-    schedule.save();
+    if (isFollower) {
+      _pendingPush = true;
+      _pushToBoss();
+    } else {
+      schedule.save();
+    }
     _refreshQueue();
+  }
+
+  Future<void> _pushToBoss() async {
+    final c = shareClient;
+    if (c == null) return;
+    try {
+      await c.putSchedule(schedule.toJson());
+      _pendingPush = false;
+      c.status = 'Following the boss at ${c.base.host} · change sent';
+    } catch (e) {
+      c.status = "Couldn't send your change to the boss yet ($e). Will retry.";
+    }
+    notifyListeners();
+  }
+
+  /// Starts/stops the boss server or the follower link to match Settings.
+  Future<void> applySharing() async {
+    await shareServer?.stop();
+    shareServer = null;
+    shareClient = null;
+    final st = settings;
+    if (st.shareRole == 'boss') {
+      if (st.shareKey.isEmpty) {
+        st.shareKey = newShareKey();
+        st.save();
+      }
+      fileIndex.scan(st.shareFolders, force: true);
+      shareServer = ShareServer(
+        key: st.shareKey,
+        getSchedule: () => schedule.toJson(),
+        putSchedule: (d) {
+          schedule.applyJson(d, persist: true);
+          _refreshQueue();
+        },
+        historyFile: () => layers.historyFile,
+        fileList: () {
+          fileIndex.scan(settings.shareFolders);
+          return fileIndex.files;
+        },
+      );
+      await shareServer!.start(st.sharePort);
+    } else if (st.shareRole == 'follow' && st.bossAddress.trim().isNotEmpty) {
+      shareClient = ShareClient(st.bossAddress.trim(), st.shareKey.trim());
+      // show the last copy from the boss straight away, until it answers
+      try {
+        final f = Paths.file('boss-schedule.json');
+        if (f.existsSync()) schedule.applyJson(jsonDecode(f.readAsStringSync()) as Map, persist: false);
+      } catch (_) {}
+      _pullFromBoss();
+    } else {
+      fileIndex.scan(st.shareFolders, force: true);
+      schedule.load(queueFile); // back to this computer's own schedule
+    }
+    _refreshQueue();
+  }
+
+  bool _pulling = false;
+  Future<void> _pullFromBoss() async {
+    final c = shareClient;
+    if (c == null || _pulling) return;
+    _pulling = true;
+    try {
+      if (_pendingPush) await _pushToBoss();
+      if (!_pendingPush) {
+        final d = await c.getSchedule();
+        if (d != null && identical(c, shareClient)) {
+          schedule.applyJson(d, persist: false);
+          Paths.file('boss-schedule.json').writeAsStringSync(jsonEncode(d));
+        }
+      }
+      if (DateTime.now().difference(_lastHistoryPull).inSeconds >= 20) {
+        bossHistoryFile.writeAsStringSync(await c.getHistory());
+        _lastHistoryPull = DateTime.now();
+      }
+      if (DateTime.now().difference(_lastFilesPull).inSeconds >= 60) {
+        await c.refreshFiles();
+        _lastFilesPull = DateTime.now();
+      }
+      c
+        ..connected = true
+        ..status = _pendingPush ? c.status : 'Following the boss at ${c.base.host}';
+    } catch (e) {
+      c
+        ..connected = false
+        ..status = "Can't reach the boss at ${c.base.host} ($e). Showing the last copy.";
+    } finally {
+      _pulling = false;
+    }
+  }
+
+  /// Opens a row's .3mf: straight from disk on the boss, downloaded first on the follower.
+  Future<String> openScheduleFile(FileEntry f) async {
+    try {
+      if (shareClient != null) {
+        final path = await shareClient!.download(f.name);
+        await openWithDefaultApp(path);
+        return 'Downloaded to $path';
+      }
+      await openWithDefaultApp(f.path);
+      return 'Opened ${f.name}';
+    } catch (e) {
+      return "Couldn't open ${f.name}: $e";
+    }
   }
 
   String? reimportSchedule() {
     final err = schedule.importExcel(queueFile);
+    if (err == null && isFollower) {
+      _pendingPush = true;
+      _pushToBoss();
+    }
     _refreshQueue();
     return err;
   }
@@ -142,9 +271,16 @@ class AppState extends ChangeNotifier {
   List<Found> get notAdded => found.values.where((f) => !printers.any((p) => p.serial == f.serial)).toList();
 
   void _refreshQueue() {
-    schedule.reloadIfChanged(queueFile); // picks up edits made to schedule.json outside the app
+    if (isFollower) {
+      _pullFromBoss();
+    } else {
+      schedule.reloadIfChanged(queueFile); // picks up edits made to schedule.json outside the app
+      fileIndex.scan(settings.shareFolders);
+    }
     try {
-      queue = queueStatus(schedule, history, layers, printers, stuckMinutes: settings.stuckMinutes);
+      queue = queueStatus(schedule, history, layers, printers,
+          stuckMinutes: settings.stuckMinutes,
+          historyFile: isFollower && bossHistoryFile.existsSync() ? bossHistoryFile : null);
     } catch (e) {
       queue = QueueResult()..error = 'Schedule error: $e';
     }

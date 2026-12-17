@@ -64,6 +64,11 @@ class Settings {
   double cameraBuffer = 2; // seconds of video buffered for X1/H2/X2 cameras
   bool cameraPrinterClock = false; // time frames by the printer's clock instead of arrival
   bool cameraSmooth = true; // even frame pacing
+  String shareRole = 'off'; // off | boss | follow
+  int sharePort = 8765;
+  String shareKey = ''; // made the first time sharing is turned on
+  String shareFolders = r'%USERPROFILE%\Documents;%USERPROFILE%\Downloads'; // where the boss looks for .3mf files
+  String bossAddress = ''; // follower: the boss's address, e.g. 192.168.1.50
 
   static Settings load() {
     final s = Settings();
@@ -80,6 +85,11 @@ class Settings {
         s.cameraBuffer = ((d['camera_buffer'] ?? 2) as num).toDouble();
         s.cameraPrinterClock = d['camera_printer_clock'] ?? false;
         s.cameraSmooth = d['camera_smooth'] ?? true;
+        s.shareRole = d['share_role'] ?? 'off';
+        s.sharePort = (d['share_port'] ?? 8765) as int;
+        s.shareKey = d['share_key'] ?? '';
+        s.shareFolders = d['share_folders'] ?? s.shareFolders;
+        s.bossAddress = d['boss_address'] ?? '';
         return s;
       }
       // first run: take the topic from the old display, but leave alerts off so they don't
@@ -107,6 +117,11 @@ class Settings {
       'camera_buffer': cameraBuffer,
       'camera_printer_clock': cameraPrinterClock,
       'camera_smooth': cameraSmooth,
+      'share_role': shareRole,
+      'share_port': sharePort,
+      'share_key': shareKey,
+      'share_folders': shareFolders,
+      'boss_address': bossAddress,
     }));
   }
 }

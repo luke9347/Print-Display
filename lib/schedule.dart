@@ -76,6 +76,22 @@ class ScheduleStore {
     return null;
   }
 
+  Map<String, dynamic> toJson() => {
+        'swap_minutes': swapMinutes,
+        'source': source,
+        'items': [for (final i in items) i.toJson()],
+      };
+
+  /// Takes a schedule from the boss (follower: shown, not saved; boss: saved).
+  void applyJson(Map d, {required bool persist}) {
+    items
+      ..clear()
+      ..addAll([for (final x in d['items'] as List) PlanItem.fromJson(x as Map)]);
+    swapMinutes = (d['swap_minutes'] as num?)?.toDouble() ?? swapMinutes;
+    source = '${d['source'] ?? source}';
+    if (persist) save();
+  }
+
   void save() {
     Paths.dir.createSync(recursive: true);
     final tmp = Paths.file('schedule.json.tmp')

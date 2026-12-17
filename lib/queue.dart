@@ -251,9 +251,9 @@ double _median(List<double> v) {
 }
 
 QueueResult queueStatus(ScheduleStore plan, History hist, LayerLog layers, List<Printer> printers,
-    {int stuckMinutes = 45}) {
+    {int stuckMinutes = 45, File? historyFile}) {
   final now = DateTime.now();
-  hist.read(layers.historyFile);
+  hist.read(historyFile ?? layers.historyFile);
   final res = QueueResult()..file = plan.source;
   final byName = {for (final p in printers) p.name: p};
 

@@ -6,6 +6,7 @@ import 'app_state.dart';
 import 'notify.dart';
 import 'printer.dart';
 import 'schedule.dart';
+import 'share.dart';
 import 'storage.dart';
 import 'updater.dart';
 
@@ -628,6 +629,11 @@ class SchedulePage extends StatelessWidget {
           },
         ),
       ]),
+      if (s.shareStatus.isNotEmpty)
+        Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(s.shareStatus,
+                style: TextStyle(color: s.isFollower && !(s.shareClient?.connected ?? false) ? cFailed : dim, fontSize: 13))),
       if (q.error.isNotEmpty)
         Padding(padding: const EdgeInsets.only(top: 6), child: Text(q.error, style: const TextStyle(color: cFailed))),
       const Padding(
@@ -658,7 +664,8 @@ class SchedulePage extends StatelessWidget {
       rows.add(StatusRow(
         status: r.status,
         title: r.file,
-        subtitle: 'plate ${r.plate} · est. ${fmtDuration(r.hours)}${r.on != null && r.on != r.printer ? ' · on ${r.on}' : ''}',
+        subtitle: 'plate ${r.plate} · est. ${fmtDuration(r.hours)}${r.on != null && r.on != r.printer ? ' · on ${r.on}' : ''}'
+            '${(() { final f = matchFile(s.scheduleFiles, r.file); return f == null ? ' · no .3mf found' : ' · ${f.name}'; })()}',
         middle: r.contents,
         label: r.label,
         percent: r.percent,
@@ -670,7 +677,26 @@ class SchedulePage extends StatelessWidget {
             'started ${fmtTime(r.started)}',
         ],
         when: r.status == 'done' ? fmtTime(r.finished) : fmtTime(r.eta),
-        trailing: PopupMenuButton<String>(
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          Builder(builder: (context) {
+            final f = matchFile(s.scheduleFiles, r.file);
+            return IconButton(
+              tooltip: f == null
+                  ? 'No .3mf named "${r.file}" found${s.isFollower ? ' on the boss' : ' in the folders set in Settings'}'
+                  : '${s.isFollower ? 'Download and open' : 'Open'} ${f.name} (plate ${r.plate})',
+              icon: Icon(s.isFollower ? Icons.download_outlined : Icons.file_open_outlined,
+                  color: f == null ? dim.withValues(alpha: 0.4) : null),
+              onPressed: f == null
+                  ? null
+                  : () async {
+                      final msg = await s.openScheduleFile(f);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$msg · print plate ${r.plate}')));
+                      }
+                    },
+            );
+          }),
+          PopupMenuButton<String>(
           tooltip: 'Edit',
           onSelected: (v) async {
             switch (v) {
@@ -705,6 +731,7 @@ class SchedulePage extends StatelessWidget {
             const PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: cFailed))),
           ],
         ),
+        ]),
       ));
     }
     return ListView(padding: const EdgeInsets.fromLTRB(16, 14, 16, 24), children: rows);
@@ -942,7 +969,86 @@ class _SettingsPageState extends State<SettingsPage> {
   late final server = TextEditingController(text: widget.s.settings.ntfyServer);
   late final topic = TextEditingController(text: widget.s.settings.ntfyTopic);
   late final stuck = TextEditingController(text: '${widget.s.settings.stuckMinutes}');
+  late final bossAddr = TextEditingController(text: widget.s.settings.bossAddress);
+  late final shareKey = TextEditingController(text: widget.s.settings.shareKey);
+  late final folders = TextEditingController(text: widget.s.settings.shareFolders);
   String testResult = '';
+  List<String> myAddresses = [];
+
+  @override
+  void initState() {
+    super.initState();
+    localAddresses().then((a) {
+      if (mounted) setState(() => myAddresses = a);
+    });
+  }
+
+  Future<void> _applySharing() async {
+    final st = widget.s.settings;
+    st.bossAddress = bossAddr.text.trim();
+    if (st.shareRole == 'follow') st.shareKey = shareKey.text.trim();
+    st.shareFolders = folders.text.trim();
+    widget.s.saveSettings();
+    await widget.s.applySharing();
+    if (mounted) setState(() => shareKey.text = st.shareKey);
+  }
+
+  List<Widget> _sharingSection() {
+    final st = widget.s.settings;
+    return [
+      const SizedBox(height: 28),
+      const Text('SHARE THE PROJECT SCHEDULE', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      const Text('One computer is the boss: it keeps the schedule and the .3mf files. The other follows it over your '
+          'home Wi-Fi, sees the same schedule, can edit it, and can download each plate\'s .3mf.',
+          style: TextStyle(color: dim)),
+      const SizedBox(height: 10),
+      SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'off', label: Text('Off')),
+          ButtonSegment(value: 'boss', label: Text('This computer is the boss')),
+          ButtonSegment(value: 'follow', label: Text('Follow a boss')),
+        ],
+        selected: {st.shareRole},
+        onSelectionChanged: (v) async {
+          setState(() => st.shareRole = v.first);
+          await _applySharing();
+        },
+      ),
+      const SizedBox(height: 10),
+      if (st.shareRole == 'boss') ...[
+        SelectableText('On the other computer choose "Follow a boss" and enter:\n'
+            '   Address: ${myAddresses.isEmpty ? '(this PC\'s IP address)' : myAddresses.map((a) => '$a:${st.sharePort}').join('  or  ')}\n'
+            '   Access key: ${st.shareKey}',
+            style: const TextStyle(fontSize: 15)),
+        const SizedBox(height: 4),
+        const Text('If Windows asks whether to allow Printer Display on private networks, choose Allow.',
+            style: TextStyle(color: dim, fontSize: 13)),
+        TextField(
+            controller: folders,
+            decoration: const InputDecoration(
+                labelText: 'Folders with your .3mf files (separate with ;)', helperText: 'Subfolders are searched too'),
+            onSubmitted: (_) => _applySharing()),
+        const SizedBox(height: 8),
+        Row(children: [
+          FilledButton(onPressed: _applySharing, child: const Text('Save and rescan')),
+          const SizedBox(width: 12),
+          Text('${widget.s.fileIndex.files.length} .3mf files found', style: const TextStyle(color: dim)),
+        ]),
+      ],
+      if (st.shareRole == 'follow') ...[
+        TextField(
+            controller: bossAddr,
+            decoration: const InputDecoration(labelText: "Boss address (shown in the boss's Settings), e.g. 192.168.1.50:8765"),
+            onSubmitted: (_) => _applySharing()),
+        TextField(controller: shareKey, decoration: const InputDecoration(labelText: 'Access key'), onSubmitted: (_) => _applySharing()),
+        const SizedBox(height: 8),
+        FilledButton(onPressed: _applySharing, child: const Text('Connect')),
+      ],
+      if (widget.s.shareStatus.isNotEmpty)
+        Padding(padding: const EdgeInsets.only(top: 8), child: Text(widget.s.shareStatus, style: const TextStyle(color: dim))),
+    ];
+  }
 
   void _apply() {
     final st = widget.s.settings;
@@ -1037,6 +1143,7 @@ class _SettingsPageState extends State<SettingsPage> {
           widget.s.applyCameraSettings();
         }),
       ),
+      ..._sharingSection(),
       const SizedBox(height: 28),
       const Text('UPDATES', style: TextStyle(color: dim, letterSpacing: 1.5, fontWeight: FontWeight.w600)),
       const SizedBox(height: 6),
