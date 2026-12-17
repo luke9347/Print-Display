@@ -43,7 +43,9 @@ class QueueResult {
   Map<String, int> count = {};
 }
 
-String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+/// Job/file name key: case, spaces and punctuation ignored, and a ".gcode" / ".3mf" from sliced files dropped.
+String norm(String s) =>
+    s.toLowerCase().replaceAll('.gcode', '').replaceAll('.3mf', '').replaceAll(RegExp(r'[^a-z0-9]'), '');
 
 // ------------------------------------------------------------------ reading the Excel file
 
